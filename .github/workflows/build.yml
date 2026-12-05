@@ -1,0 +1,57 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  jadinho:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar a ferramenta do Sunrise
+        run: |
+          (
+            set -eu
+            RELEASE=nightly
+            BASE=https://github.com/sunrise-org/sunrise/releases/download
+            KEY=r53xb3cuafGxZSicLz06KC+xXp9NJdPH8snNmXo5pAc=
+            OPENSSL=openssl
+            TOOL=tool-x86_64-unknown-linux-gnu.tar.xz
+            if [ "$RELEASE" = nightly ]; then
+              COMMIT=$(curl -fsSL "$BASE/nightly/sdk.json" | sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)
+              [ -n "$COMMIT" ] || { echo "could not read the Nightly's build" >&2; exit 1; }
+              RELEASE=sdk-$COMMIT
+            fi
+            cd "$(mktemp -d)" || exit 1
+            curl -fsSLO "$BASE/$RELEASE/$TOOL" || exit 1
+            curl -fsSLO "$BASE/$RELEASE/SHA256SUMS" || exit 1
+            curl -fsSLO "$BASE/$RELEASE/SHA256SUMS.sig" || exit 1
+            printf 'horizon release %s\n' "$RELEASE" | cat - SHA256SUMS > message
+            { printf '\\060\\052\\060\\005\\006\\003\\053\\145\\160\\003\\041\\000'; printf '%s' "$KEY" | "$OPENSSL" base64 -d -A; } > key.der
+            signed=
+            while read -r line || [ -n "$line" ]; do
+              printf '%s' "$line" | "$OPENSSL" base64 -d -A > signature
+              "$OPENSSL" pkeyutl -verify -rawin -pubin -keyform DER -inkey key.der -in message -sigfile signature > /dev/null 2>&1 && signed=1
+            done < SHA256SUMS.sig
+            [ -n "$signed" ] || { echo "SHA256SUMS is not signed by Sunrise" >&2; exit 1; }
+            grep " $TOOL\\$" SHA256SUMS | sha256sum -c - || { echo "$TOOL does not match SHA256SUMS" >&2; exit 1; }
+            tar -xJf "$TOOL" || exit 1
+            install -Dm755 cargo-sunrise-mod "$HOME/.local/bin/cargo-sunrise-mod"
+          )
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Criar o projeto
+        run: |
+          cargo sunrise-mod new "$RUNNER_TEMP/jadinho" --template native
+          cp lib.rs "$RUNNER_TEMP/jadinho/src/lib.rs"
+      - name: Verificar
+        working-directory: ${{ runner.temp }}/jadinho
+        run: cargo sunrise-mod check
+      - name: Compilar
+        working-directory: ${{ runner.temp }}/jadinho
+        run: cargo sunrise-mod build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jadinho
+          path: ${{ runner.temp }}/jadinho/target/sunrise-mod/jadinho.smod
+          if-no-files-found: error
